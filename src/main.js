@@ -37,6 +37,8 @@ const DEFAULT_OPTIONS = {
   flipY: true,
   materialMode: 'source',
   singleColor: '#d0ae7d',
+  tintColor: '#f0b26f',
+  tintStrength: 0.35,
   metalness: 0.6,
   roughness: 0.4,
   envMapIntensity: 1,
@@ -46,6 +48,13 @@ const DEFAULT_OPTIONS = {
   transparentPreview: false,
   exposure: 1.15,
   autoRotate: true,
+  hemiSkyColor: '#faf6ef',
+  hemiGroundColor: '#1f3e52',
+  hemiIntensity: 0.9,
+  keyColor: '#ffffff',
+  keyIntensity: 1.25,
+  fillColor: '#b6d4ff',
+  fillIntensity: 0.45,
   rasterResolution: 2048,
   rasterThickness: 1,
   autoRebuild: true,
@@ -124,13 +133,26 @@ app.innerHTML = `
 
       <section class="group">
         <h2>Material</h2>
-        <label class="field"><span>Color mode</span><select id="materialMode"><option value="source">Use SVG source colors</option><option value="single">Use single color</option></select></label>
+        <label class="field"><span>Color mode</span><select id="materialMode"><option value="source">Use SVG source colors</option><option value="tint">Tint source colors</option><option value="single">Use single color</option></select></label>
         <label class="field"><span>Single color</span><input id="singleColor" type="color" /></label>
+        <label class="field"><span>Tint color</span><input id="tintColor" type="color" /></label>
+        <label class="field"><span>Tint strength</span><input id="tintStrength" type="number" min="0" max="1" step="0.01" /></label>
         <label class="field"><span>Metalness</span><input id="metalness" type="number" min="0" max="1" step="0.01" /></label>
         <label class="field"><span>Roughness</span><input id="roughness" type="number" min="0" max="1" step="0.01" /></label>
         <label class="field"><span>Environment intensity</span><input id="envMapIntensity" type="number" min="0" max="10" step="0.05" /></label>
         <label class="field"><span>Opacity</span><input id="opacity" type="number" min="0.01" max="1" step="0.01" /></label>
         <label class="field check"><input id="doubleSided" type="checkbox" /><span>Double-sided materials</span></label>
+      </section>
+
+      <section class="group">
+        <h2>Lighting</h2>
+        <label class="field"><span>Sky light color</span><input id="hemiSkyColor" type="color" /></label>
+        <label class="field"><span>Ground light color</span><input id="hemiGroundColor" type="color" /></label>
+        <label class="field"><span>Sky light intensity</span><input id="hemiIntensity" type="number" min="0" max="8" step="0.05" /></label>
+        <label class="field"><span>Key light color</span><input id="keyColor" type="color" /></label>
+        <label class="field"><span>Key light intensity</span><input id="keyIntensity" type="number" min="0" max="8" step="0.05" /></label>
+        <label class="field"><span>Fill light color</span><input id="fillColor" type="color" /></label>
+        <label class="field"><span>Fill light intensity</span><input id="fillIntensity" type="number" min="0" max="8" step="0.05" /></label>
       </section>
 
       <section class="group">
@@ -210,7 +232,19 @@ const dom = {
   dropZone: document.querySelector('#dropZone')
 };
 
-const sceneOptionKeys = new Set(['backgroundColor', 'transparentPreview', 'exposure', 'autoRotate']);
+const sceneOptionKeys = new Set([
+  'backgroundColor',
+  'transparentPreview',
+  'exposure',
+  'autoRotate',
+  'hemiSkyColor',
+  'hemiGroundColor',
+  'hemiIntensity',
+  'keyColor',
+  'keyIntensity',
+  'fillColor',
+  'fillIntensity'
+]);
 const numericOptionKeys = [
   'depth',
   'layerStep',
@@ -227,8 +261,12 @@ const numericOptionKeys = [
   'metalness',
   'roughness',
   'envMapIntensity',
+  'tintStrength',
   'opacity',
   'exposure',
+  'hemiIntensity',
+  'keyIntensity',
+  'fillIntensity',
   'rasterResolution',
   'rasterThickness'
 ];
@@ -246,7 +284,18 @@ const booleanOptionKeys = [
   'autoRotate',
   'autoRebuild'
 ];
-const stringOptionKeys = ['mode', 'materialMode', 'singleColor', 'backgroundColor', 'filename'];
+const stringOptionKeys = [
+  'mode',
+  'materialMode',
+  'singleColor',
+  'tintColor',
+  'backgroundColor',
+  'hemiSkyColor',
+  'hemiGroundColor',
+  'keyColor',
+  'fillColor',
+  'filename'
+];
 
 wireControls();
 hydrateForm();
@@ -428,6 +477,16 @@ async function loadSvgFromFile(file) {
 function applySceneOptions() {
   renderer.toneMappingExposure = clamp(state.exposure, 0.1, 5);
   controls.autoRotate = Boolean(state.autoRotate);
+
+  hemiLight.color.set(safeColor(state.hemiSkyColor, '#faf6ef'));
+  hemiLight.groundColor.set(safeColor(state.hemiGroundColor, '#1f3e52'));
+  hemiLight.intensity = clamp(state.hemiIntensity, 0, 8);
+
+  keyLight.color.set(safeColor(state.keyColor, '#ffffff'));
+  keyLight.intensity = clamp(state.keyIntensity, 0, 8);
+
+  fillLight.color.set(safeColor(state.fillColor, '#b6d4ff'));
+  fillLight.intensity = clamp(state.fillIntensity, 0, 8);
 
   if (state.transparentPreview) {
     renderer.setClearColor(0x000000, 0);
@@ -729,7 +788,7 @@ async function buildRasterModel(svgText, options) {
     width = majorSize * aspect;
   }
 
-  const colorModeColor = options.materialMode === 'single' ? options.singleColor : '#ffffff';
+  const colorModeColor = resolveRasterColor(options);
   const faceMaterial = new THREE.MeshStandardMaterial({
     color: safeColor(colorModeColor, '#ffffff'),
     map: raster.texture,
@@ -746,8 +805,14 @@ async function buildRasterModel(svgText, options) {
   let mesh;
 
   if (thickness > 0) {
+    const sideColor = options.materialMode === 'single'
+      ? options.singleColor
+      : options.materialMode === 'tint'
+        ? options.tintColor
+        : '#cccccc';
+
     const sideMaterial = new THREE.MeshStandardMaterial({
-      color: safeColor(colorModeColor, '#cccccc'),
+      color: safeColor(sideColor, '#cccccc'),
       metalness: clamp(options.metalness, 0, 1),
       roughness: clamp(options.roughness + 0.1, 0, 1),
       envMapIntensity: Math.max(0, options.envMapIntensity),
@@ -1038,9 +1103,10 @@ function resolveSvgColor(svgValue, fallbackValue, hardFallback) {
 }
 
 function materialKey(color, opacity, part, options) {
-  const paint = options.materialMode === 'single' ? options.singleColor : color;
+  const paint = resolveVectorColor(color, options);
   return [
     part,
+    options.materialMode,
     paint,
     Number(clamp(opacity * options.opacity, 0.01, 1).toFixed(3)),
     Number(clamp(options.metalness, 0, 1).toFixed(3)),
@@ -1055,7 +1121,7 @@ function getSharedMaterial(cache, color, opacity, part, options) {
   const existing = cache.get(key);
   if (existing) return existing;
 
-  const paint = options.materialMode === 'single' ? options.singleColor : color;
+  const paint = resolveVectorColor(color, options);
   const finalOpacity = clamp(opacity * options.opacity, 0.01, 1);
 
   const material = new THREE.MeshStandardMaterial({
@@ -1070,6 +1136,36 @@ function getSharedMaterial(cache, color, opacity, part, options) {
 
   cache.set(key, material);
   return material;
+}
+
+function resolveVectorColor(baseColor, options) {
+  if (options.materialMode === 'single') {
+    return safeColor(options.singleColor, '#ffffff');
+  }
+
+  if (options.materialMode === 'tint') {
+    const source = new THREE.Color(safeColor(baseColor, '#ffffff'));
+    const tint = new THREE.Color(safeColor(options.tintColor, '#ffffff'));
+    source.lerp(tint, clamp(options.tintStrength, 0, 1));
+    return `#${source.getHexString()}`;
+  }
+
+  return safeColor(baseColor, '#ffffff');
+}
+
+function resolveRasterColor(options) {
+  if (options.materialMode === 'single') {
+    return safeColor(options.singleColor, '#ffffff');
+  }
+
+  if (options.materialMode === 'tint') {
+    const white = new THREE.Color('#ffffff');
+    const tint = new THREE.Color(safeColor(options.tintColor, '#ffffff'));
+    white.lerp(tint, clamp(options.tintStrength, 0, 1));
+    return `#${white.getHexString()}`;
+  }
+
+  return '#ffffff';
 }
 
 function ensureNonIndexed(geometry) {
