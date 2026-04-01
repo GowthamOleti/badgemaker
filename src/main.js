@@ -58,11 +58,13 @@ app.innerHTML = `
   <header class="glass-card topbar">
     <div>
       <h1>SVG → GLB Studio</h1>
-      <p>Vector extrusion + fallback raster mode with downloadable GLB export</p>
+      <p>Vector extrusion + fallback raster mode with downloadable GLB, PNG, and JPEG export</p>
     </div>
     <div class="top-actions">
       <button id="loadSample" class="glass-button">Load Sample</button>
       <button id="rebuild" class="glass-button">Rebuild</button>
+      <button id="downloadPng" class="glass-button" disabled>Download PNG</button>
+      <button id="downloadJpeg" class="glass-button" disabled>Download JPEG</button>
       <button id="download" class="glass-button primary" disabled>Download GLB</button>
     </div>
   </header>
@@ -201,6 +203,8 @@ const dom = {
   useText: document.querySelector('#useText'),
   loadSample: document.querySelector('#loadSample'),
   rebuild: document.querySelector('#rebuild'),
+  downloadPng: document.querySelector('#downloadPng'),
+  downloadJpeg: document.querySelector('#downloadJpeg'),
   download: document.querySelector('#download'),
   resetOptions: document.querySelector('#resetOptions'),
   dropZone: document.querySelector('#dropZone')
@@ -248,7 +252,7 @@ wireControls();
 hydrateForm();
 applySceneOptions();
 attachInputHandlers();
-setStatus('Sample SVG loaded. Adjust options and export your GLB.', 'info');
+setStatus('Sample SVG loaded. Adjust options and export your GLB/PNG/JPEG.', 'info');
 dom.svgText.value = SAMPLE_SVG;
 scheduleRebuild(true);
 
@@ -360,6 +364,14 @@ function attachInputHandlers() {
   });
 
   dom.rebuild.addEventListener('click', () => scheduleRebuild(true));
+
+  dom.downloadPng.addEventListener('click', async () => {
+    await exportImage('png');
+  });
+
+  dom.downloadJpeg.addEventListener('click', async () => {
+    await exportImage('jpeg');
+  });
 
   dom.download.addEventListener('click', async () => {
     await exportGlb();
@@ -495,7 +507,7 @@ async function rebuildModel() {
       `Skipped paths: ${result.stats.skippedPaths}`
     ].join(' • ');
 
-    dom.download.disabled = false;
+    setExportButtonsDisabled(false);
   } catch (error) {
     if (token !== buildToken) return;
 
@@ -505,7 +517,7 @@ async function rebuildModel() {
       currentModel = null;
     }
 
-    dom.download.disabled = true;
+    setExportButtonsDisabled(true);
     dom.stats.textContent = 'No geometry generated yet.';
     setStatus(error.message || 'Failed to convert SVG.', 'error');
   } finally {
@@ -933,6 +945,46 @@ async function exportGlb() {
   }
 }
 
+async function exportImage(format) {
+  if (!currentModel) {
+    setStatus('Nothing to export. Build a model first.', 'error');
+    return;
+  }
+
+  const isJpeg = format === 'jpeg';
+  const mimeType = isJpeg ? 'image/jpeg' : 'image/png';
+  const extension = isJpeg ? 'jpeg' : 'png';
+  const quality = isJpeg ? 0.92 : undefined;
+
+  setControlsBusy(true);
+  setStatus(`Exporting ${extension.toUpperCase()}...`, 'busy');
+
+  const originalBackground = scene.background;
+  const originalClearColor = renderer.getClearColor(new THREE.Color());
+  const originalClearAlpha = renderer.getClearAlpha();
+
+  try {
+    if (isJpeg) {
+      const jpgBackground = state.transparentPreview ? '#ffffff' : safeColor(state.backgroundColor, '#ffffff');
+      scene.background = new THREE.Color(jpgBackground);
+      renderer.setClearColor(jpgBackground, 1);
+    }
+
+    renderer.render(scene, camera);
+    const blob = await canvasToBlob(renderer.domElement, mimeType, quality);
+    const filename = sanitizeFileName(state.filename || currentSvgName || 'svg-model');
+    triggerFileDownload(blob, `${filename}.${extension}`);
+    setStatus(`Downloaded ${filename}.${extension}`, 'success');
+  } catch (error) {
+    setStatus(error.message || `${extension.toUpperCase()} export failed.`, 'error');
+  } finally {
+    scene.background = originalBackground;
+    renderer.setClearColor(originalClearColor, originalClearAlpha);
+    renderer.render(scene, camera);
+    setControlsBusy(false);
+  }
+}
+
 function onResize() {
   const viewer = document.querySelector('.viewer-card');
   const rect = viewer.getBoundingClientRect();
@@ -952,7 +1004,14 @@ function animate() {
 
 function setControlsBusy(isBusy) {
   dom.rebuild.disabled = isBusy;
-  dom.download.disabled = isBusy || !currentModel;
+  const disableExport = isBusy || !currentModel;
+  setExportButtonsDisabled(disableExport);
+}
+
+function setExportButtonsDisabled(disabled) {
+  dom.download.disabled = disabled;
+  dom.downloadPng.disabled = disabled;
+  dom.downloadJpeg.disabled = disabled;
 }
 
 function setStatus(message, kind = 'info') {
@@ -1042,6 +1101,32 @@ function parseSvgNumber(value, fallback) {
 
   const numeric = Number.parseFloat(String(value).replace(',', '.'));
   return Number.isFinite(numeric) ? numeric : fallback;
+}
+
+function triggerFileDownload(blob, fileName) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = fileName;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+function canvasToBlob(canvas, mimeType, quality) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(
+      (blob) => {
+        if (blob) {
+          resolve(blob);
+          return;
+        }
+
+        reject(new Error('Image export failed.'));
+      },
+      mimeType,
+      quality
+    );
+  });
 }
 
 function sanitizeFileName(value) {
